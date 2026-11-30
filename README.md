@@ -29,6 +29,42 @@ Ubuntu/Debian users may first need `sudo apt install python3-tk`.
 
 The complete student handout is [docs/STUDENT_GUIDE.md](docs/STUDENT_GUIDE.md).
 
+## Set 10.1: Zero-shot classification with CLIP
+
+Install the optional model dependencies with `python -m pip install -e ".[clip]"`.
+Open an image, choose **Set 10 > Zero-shot classification (CLIP)**, and enter
+one candidate class or description per line. The image panel shows the open
+image beside a horizontal chart of the ranked softmax probabilities; the
+Results panel also lists the scores. CLIP ViT-B/32 weights (about 600 MB)
+download the first time the tool runs; inference uses CUDA or Apple Silicon
+when available and otherwise runs on CPU. Scores are relative to the candidates
+you provide, so include an appropriate alternative when the image may not
+match any of them. Use Undo or Reset to return to the original image.
+
+## Set 11: U-Net food segmentation
+
+Install the optional PyTorch dependency with `python -m pip install -e ".[segmentation]"`.
+Choose **Set 11 > Train food segmentation (U-Net)**, select the `TrayDataset`
+folder containing `XTrain`, `yTrain`, `XTest`, and `yTest`, and choose an output
+folder. Training defaults to 15 epochs and batch size 16. It uses classes 0–4
+as not-food and classes 5–42 as food, resizes inputs to 208 x 128, and selects
+the checkpoint with the best Dice score on a 15% validation split. The held-out
+test split is evaluated after training. CUDA or Apple Silicon is used when
+available; CPU training can take several minutes per epoch. Status and epoch
+metrics appear in the progress dialog and are also printed to the terminal
+with a `[Set 11]` prefix.
+
+Each run saves `best_model.pt` and `training_results.json` in a timestamped
+`unet_food_*` folder. To apply the model, open an image and choose **Set 11 >
+Segment food with trained U-Net**, then select that checkpoint, a probability
+threshold, and **Mask** or **Overlay**. Mask displays white food pixels on
+black; Overlay blends the predicted food pixels in orange over the image. The
+image can be saved or reverted with the normal app controls. The original
+dataset masks contain class IDs for 43 categories; colors used to visualize
+those IDs represent classes, not probabilities. Set 11 merges them into a
+binary food/not-food task, so the model does not output those separate classes.
+Only load checkpoints you created or trust.
+
 ## Useful commands
 
 ```

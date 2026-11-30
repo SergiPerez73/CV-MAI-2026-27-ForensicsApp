@@ -1,8 +1,11 @@
 import unittest
 import json
 import importlib.util
+from contextlib import redirect_stdout
 from dataclasses import asdict
+from io import StringIO
 from pathlib import Path
+from queue import SimpleQueue
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
@@ -57,6 +60,20 @@ from forensics_app.tools.set9.comparison import COLORS, BloodCellComparisonTool,
 from forensics_app.tools.set9.dataset import coco_to_yolo
 from forensics_app.tools.set9.object_detection import ObjectDetectionTool
 from forensics_app.tools.set9.training import BloodCellTrainingTool
+from forensics_app.tools.set10.clip_classification import (
+    CLIPClassificationTool,
+    parse_candidates,
+    render_classification_result,
+)
+from forensics_app.tools.set11.segmentation import (
+    FoodSegmentationTool,
+    FoodSegmentationTrainingTool,
+    _publish_progress,
+    find_image_pairs,
+    read_food_mask,
+    render_food_mask,
+    render_food_overlay,
+)
 from forensics_app.tools.utils import (
     add_dialog_buttons,
     add_numeric_field,
@@ -64,6 +81,106 @@ from forensics_app.tools.utils import (
     create_dialog,
     wait_for_dialog,
 )
+
+
+class CLIPClassificationTests(unittest.TestCase):
+    def test_is_registered_as_an_image_tool(self) -> None:
+        tools = dict(build_tool_registry().categories())["Set 10"]
+        tool = next(tool for tool in tools if tool.tool_id == "clip_zero_shot_classification")
+        self.assertIsInstance(tool, CLIPClassificationTool)
+        self.assertTrue(tool.requires_image)
+
+    def test_parses_arbitrary_unique_descriptions(self) -> None:
+        self.assertEqual(
+            parse_candidates("  a photo of a cat  \n\ncoffee on a table\n"),
+            ["a photo of a cat", "coffee on a table"],
+        )
+
+    def test_rejects_too_few_or_duplicate_descriptions(self) -> None:
+        for text in ("cat", "cat\nCAT"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_candidates(text)
+
+    def test_renders_source_image_with_ranked_probability_chart(self) -> None:
+        source = Image.new("RGB", (320, 240), "white")
+
+        result = render_classification_result(
+            source,
+            [("coffee", 0.93), ("tea", 0.06), ("soup", 0.01)],
+        )
+
+        self.assertEqual(result.mode, "RGB")
+        self.assertGreater(result.width, source.width)
+        self.assertGreater(result.height, 200)
+
+
+class FoodSegmentationTests(unittest.TestCase):
+    def test_progress_is_written_to_stdout_and_gui_queue(self) -> None:
+        message = "Epoch 1/15: loss 0.62, validation Dice 0.71."
+        updates: SimpleQueue[str] = SimpleQueue()
+        output = StringIO()
+
+        with redirect_stdout(output):
+            _publish_progress(message, updates)
+
+        self.assertEqual(output.getvalue(), f"[Set 11] {message}\n")
+        self.assertEqual(updates.get_nowait(), message)
+
+    def test_registers_training_and_image_segmentation_tools(self) -> None:
+        tools = dict(build_tool_registry().categories())["Set 11"]
+        self.assertEqual([tool.tool_id for tool in tools], ["unet_food_training", "unet_food_segmentation"])
+        self.assertFalse(tools[0].requires_image)
+        self.assertTrue(tools[1].requires_image)
+        self.assertIsInstance(tools[0], FoodSegmentationTrainingTool)
+        self.assertIsInstance(tools[1], FoodSegmentationTool)
+
+    def test_pairs_images_and_masks_by_filename_stem(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            images, masks = root / "XTrain", root / "yTrain"
+            images.mkdir()
+            masks.mkdir()
+            Image.new("RGB", (4, 3)).save(images / "tray.jpg")
+            Image.new("L", (4, 3)).save(masks / "tray.png")
+
+            self.assertEqual(find_image_pairs(images, masks), [(images / "tray.jpg", masks / "tray.png")])
+
+    def test_converts_class_index_masks_to_binary_food_masks(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "mask.png"
+            classes = np.array([[0, 4, 5, 42]], dtype=np.uint8)
+            Image.fromarray(np.repeat(classes[..., None], 3, axis=2)).save(path)
+
+            self.assertEqual(read_food_mask(path).tolist(), [[0, 0, 1, 1]])
+
+    def test_overlay_preserves_image_size_and_leaves_background_unchanged(self) -> None:
+        image = Image.new("RGB", (4, 2), (20, 40, 60))
+        mask = np.array([[0, 1], [0, 0]], dtype=np.uint8)
+
+        result = render_food_overlay(image, mask)
+
+        self.assertEqual(result.size, image.size)
+        self.assertEqual(result.getpixel((0, 0)), image.getpixel((0, 0)))
+        self.assertNotEqual(result.getpixel((3, 0)), image.getpixel((3, 0)))
+
+    def test_probability_overlay_only_varies_opacity_above_threshold(self) -> None:
+        image = Image.new("RGB", (4, 1), "black")
+        probability = np.array([[0.2, 0.5, 0.6, 0.9]], dtype=np.float32)
+        mask = probability > 0.5
+
+        fixed_overlay = render_food_overlay(image, mask)
+        probability_overlay = render_food_overlay(image, mask, probability=probability)
+
+        self.assertEqual([pixel[0] for pixel in fixed_overlay.getdata()], [0, 0, 110, 110])
+        self.assertEqual([pixel[0] for pixel in probability_overlay.getdata()], [0, 0, 120, 180])
+
+    def test_mask_display_is_binary_black_and_white(self) -> None:
+        mask = np.array([[False, True], [True, False]])
+
+        result = render_food_mask(mask)
+
+        self.assertEqual(result.mode, "L")
+        self.assertEqual(list(result.getdata()), [0, 255, 255, 0])
 
 
 class BloodCellComparisonTests(unittest.TestCase):
@@ -1768,6 +1885,9 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(
             tuple((category, tuple(tool.tool_id for tool in tools)) for category, tools in registry.categories()),
             (
+                ("Set 9", ("yolo_object_detection", "yolo_blood_cell_training", "yolo_blood_cell_comparison")),
+                ("Set 10", ("clip_zero_shot_classification",)),
+                ("Set 11", ("unet_food_training", "unet_food_segmentation")),
                 ("Set 8", ("cnn_training", "cnn_prediction", "cnn_feature_extraction", "cnn_feature_projection")),
                 ("Set 7", ("codebook_construction", "visual_word_histogram", "visual_word_prediction")),
                 ("Set 6", ("face_detection", "eigenface_builder", "face_recognition")),

@@ -33,6 +33,8 @@ from .set8.projection import CNNFeatureProjectionTool
 from .set9.comparison import BloodCellComparisonTool
 from .set9.object_detection import ObjectDetectionTool
 from .set9.training import BloodCellTrainingTool
+from .set10.clip_classification import CLIPClassificationTool
+from .set11.segmentation import FoodSegmentationTool, FoodSegmentationTrainingTool
 from .registry import ToolRegistry
 
 
@@ -42,6 +44,9 @@ def build_tool_registry() -> ToolRegistry:
             ObjectDetectionTool(),
             BloodCellTrainingTool(),
             BloodCellComparisonTool(),
+            CLIPClassificationTool(),
+            FoodSegmentationTrainingTool(),
+            FoodSegmentationTool(),
             CNNTrainingTool(),
             CNNPredictionTool(),
             CNNFeatureExtractionTool(),
@@ -80,6 +85,9 @@ __all__ = [
     "ToolRegistry",
     "build_tool_registry",
     "BloodCellComparisonTool",
+    "CLIPClassificationTool",
+    "FoodSegmentationTool",
+    "FoodSegmentationTrainingTool",
     "BloodCellTrainingTool",
     "ChannelSplitTool",
     "ChannelSwapTool",
