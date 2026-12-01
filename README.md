@@ -46,9 +46,12 @@ match any of them. Use Undo or Reset to return to the original image.
 Install the optional PyTorch dependency with `python -m pip install -e ".[segmentation]"`.
 Choose **Set 11 > Train food segmentation (U-Net)**, select the `TrayDataset`
 folder containing `XTrain`, `yTrain`, `XTest`, and `yTest`, and choose an output
-folder. Training defaults to 15 epochs and batch size 16. It uses classes 0–4
-as not-food and classes 5–42 as food, resizes inputs to 208 x 128, and selects
-the checkpoint with the best Dice score on a 15% validation split. The held-out
+folder. Training defaults to 15 epochs and batch size 16. Binary mode groups
+classes 0–4 as not-food and classes 5–42 as food. Check **Multiclass (43 tray
+classes)** in the training dialog to keep every dataset class ID (0–42) separate.
+Both modes resize inputs to 208 x 128 and select the best checkpoint on a 15%
+validation split: binary uses food Dice and multiclass uses macro Dice (the
+average over classes present in either the predictions or the labels). The held-out
 test split is evaluated after training. CUDA or Apple Silicon is used when
 available; CPU training can take several minutes per epoch. Status and epoch
 metrics appear in the progress dialog and are also printed to the terminal
@@ -56,14 +59,15 @@ with a `[Set 11]` prefix.
 
 Each run saves `best_model.pt` and `training_results.json` in a timestamped
 `unet_food_*` folder. To apply the model, open an image and choose **Set 11 >
-Segment food with trained U-Net**, then select that checkpoint, a probability
-threshold, and **Mask** or **Overlay**. Mask displays white food pixels on
-black; Overlay blends the predicted food pixels in orange over the image. The
-image can be saved or reverted with the normal app controls. The original
-dataset masks contain class IDs for 43 categories; colors used to visualize
-those IDs represent classes, not probabilities. Set 11 merges them into a
-binary food/not-food task, so the model does not output those separate classes.
-Only load checkpoints you created or trust.
+Segment food with trained U-Net**, then select the checkpoint. The app detects
+its mode automatically, including for previously trained binary checkpoints.
+For binary models, choose a probability threshold and **Mask**, **Overlay**,
+or **Probability overlay**. For multiclass models, each pixel gets its
+highest-scoring class with no threshold. **Mask** displays the class IDs in
+distinct colors; **Overlay** blends those colors onto the image and leaves
+class 0 transparent. Multiclass training also records per-class test Dice in
+`training_results.json`. The image can be saved or reverted with the normal app
+controls. Only load checkpoints you created or trust.
 
 ## Useful commands
 

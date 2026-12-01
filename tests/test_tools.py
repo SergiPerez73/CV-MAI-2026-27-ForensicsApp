@@ -66,13 +66,24 @@ from forensics_app.tools.set10.clip_classification import (
     render_classification_result,
 )
 from forensics_app.tools.set11.segmentation import (
+    CLASS_COUNT,
+    IMAGE_SIZE,
     FoodSegmentationTool,
     FoodSegmentationTrainingTool,
+    TraySegmentationDataset,
+    _class_legend,
+    _evaluate_multiclass,
+    _predict_segmentation,
     _publish_progress,
+    build_unet,
     find_image_pairs,
+    predict_food_mask,
     read_food_mask,
+    render_class_mask,
+    render_class_overlay,
     render_food_mask,
     render_food_overlay,
+    train_unet,
 )
 from forensics_app.tools.utils import (
     add_dialog_buttons,
@@ -152,6 +163,109 @@ class FoodSegmentationTests(unittest.TestCase):
             Image.fromarray(np.repeat(classes[..., None], 3, axis=2)).save(path)
 
             self.assertEqual(read_food_mask(path).tolist(), [[0, 0, 1, 1]])
+
+    def test_multiclass_targets_keep_ids_and_match_unet_output(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch is optional")
+
+        with TemporaryDirectory() as temporary:
+            image_path = Path(temporary) / "image.png"
+            mask_path = Path(temporary) / "mask.png"
+            Image.new("RGB", (4, 1)).save(image_path)
+            Image.fromarray(np.array([[0, 4, 5, 42]], dtype=np.uint8)).save(mask_path)
+            pairs = [(image_path, mask_path)]
+            image, classes = TraySegmentationDataset(pairs, multiclass=True)[0]
+            _, binary = TraySegmentationDataset(pairs)[0]
+
+        self.assertEqual(classes.dtype, torch.int64)
+        self.assertEqual(classes.shape, IMAGE_SIZE[::-1])
+        self.assertEqual(classes.unique().tolist(), [0, 4, 5, 42])
+        self.assertEqual(binary.dtype, torch.float32)
+        self.assertEqual(binary.shape, (1, *IMAGE_SIZE[::-1]))
+        self.assertEqual(binary.unique().tolist(), [0.0, 1.0])
+        with torch.inference_mode():
+            logits = build_unet(CLASS_COUNT).eval()(image[None, :, :16, :16])
+        self.assertEqual(logits.shape, (1, CLASS_COUNT, 16, 16))
+
+    def test_multiclass_training_saves_a_checkpoint_that_predicts_class_ids(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch is optional")
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for split, samples in (("Train", 2), ("Test", 1)):
+                images, masks = root / f"X{split}", root / f"y{split}"
+                images.mkdir()
+                masks.mkdir()
+                for sample in range(samples):
+                    Image.new("RGB", (16, 16)).save(images / f"tray{sample}.png")
+                    Image.fromarray(np.tile(np.array([0, 4, 5, 42], dtype=np.uint8), (16, 4))).save(
+                        masks / f"tray{sample}.png"
+                    )
+
+            messages = []
+            module = "forensics_app.tools.set11.segmentation"
+            image = Image.new("RGB", (19, 13))
+            with patch(f"{module}.IMAGE_SIZE", (16, 16)), patch(f"{module}._choose_device", return_value=torch.device("cpu")):
+                result = train_unet(root, root, epochs=1, batch_size=1, progress=messages.append, multiclass=True)
+                checkpoint = Path(result.details["Checkpoint"])
+                prediction, _, _ = _predict_segmentation(checkpoint, image)
+
+                legacy = root / "legacy.pt"
+                torch.save({"format_version": 1, "model": "binary-food-unet", "state_dict": build_unet().state_dict()}, legacy)
+                food_mask, _, _ = predict_food_mask(legacy, image)
+
+            results = json.loads(Path(result.details["Training results"]).read_text(encoding="utf-8"))
+            self.assertEqual(results["mode"], "multiclass")
+            self.assertTrue({"0", "4", "5", "42"} <= results["test_dice_by_class"].keys())
+            self.assertTrue(any("validation macro Dice" in message for message in messages))
+            self.assertEqual(prediction.shape, (13, 19))
+            self.assertEqual(prediction.dtype, np.uint8)
+            self.assertLess(prediction.max(), CLASS_COUNT)
+            self.assertEqual(food_mask.shape, prediction.shape)
+            self.assertEqual(food_mask.dtype, bool)
+
+    def test_multiclass_dice_counts_predicted_only_classes(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch is optional")
+
+        model = torch.nn.Identity()
+        predictions = torch.tensor([[[0, 4, 5, 42]]])
+        logits = torch.nn.functional.one_hot(predictions, CLASS_COUNT).permute(0, 3, 1, 2)
+        target = torch.tensor([[[0, 4, 4, 0]]])
+
+        scores = _evaluate_multiclass(model, [(logits, target)], torch.device("cpu"), torch)
+
+        self.assertEqual(scores, {0: 2 / 3, 4: 2 / 3, 5: 0.0, 42: 0.0})
+
+    def test_class_mask_preserves_ids_and_overlay_leaves_background_unchanged(self) -> None:
+        mask = np.array([[0, 4, 5, 42]], dtype=np.uint8)
+        image = Image.new("RGB", (4, 1), "white")
+
+        labels = render_class_mask(mask)
+        overlay = render_class_overlay(image, mask)
+
+        self.assertEqual(labels.mode, "P")
+        self.assertEqual(np.asarray(labels).tolist(), mask.tolist())
+        self.assertEqual(overlay.getpixel((0, 0)), image.getpixel((0, 0)))
+        self.assertEqual(len(set(overlay.getdata())), 4)
+
+    def test_class_legend_matches_names_and_mask_colors(self) -> None:
+        mask = np.array([[0, 5, 7, 41]], dtype=np.uint8)
+        labels = render_class_mask(mask).convert("RGB")
+
+        legend = _class_legend(mask, overlay=False)
+
+        self.assertEqual(list(legend), ["Class 0", "Class 5", "Class 7", "Class 41"])
+        self.assertEqual([entry.text for entry in legend.values()], ["background", "meatball", "roast lamb", "orange juice"])
+        self.assertEqual([entry.color for entry in legend.values()], ["#%02x%02x%02x" % pixel for pixel in labels.getdata()])
+        self.assertIsNone(_class_legend(mask, overlay=True)["Class 0"].color)
 
     def test_overlay_preserves_image_size_and_leaves_background_unchanged(self) -> None:
         image = Image.new("RGB", (4, 2), (20, 40, 60))

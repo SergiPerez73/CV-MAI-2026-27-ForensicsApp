@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import UnidentifiedImageError
 
 from forensics_app.core import ImageDocument
-from forensics_app.tools.base import ForensicsTool
+from forensics_app.tools.base import DetailSwatch, ForensicsTool
 from forensics_app.tools.registry import ToolRegistry
 from .image_view import ImageView
 
@@ -28,6 +28,7 @@ class MainWindow:
         self.document = ImageDocument()
         self.status = tk.StringVar(value="Ready. Open an image to begin.")
         self.zoom_value = tk.StringVar(value="Fit")
+        self._result_swatches: list[tk.PhotoImage] = []
 
         self._configure_window()
         self._build_menu()
@@ -135,16 +136,19 @@ class MainWindow:
         self.image_view = ImageView(body)
         body.add(self.image_view, weight=1)
 
-        inspector = ttk.Frame(body, padding=12, width=250)
+        inspector = ttk.Frame(body, padding=12, width=300)
         inspector.pack_propagate(False)
         body.add(inspector, weight=0)
         ttk.Label(inspector, text="Results", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
         self.results = ttk.Treeview(inspector, columns=("value",), show="tree headings", height=15)
         self.results.heading("#0", text="Property")
         self.results.heading("value", text="Value")
-        self.results.column("#0", width=95, stretch=True)
-        self.results.column("value", width=120, stretch=True)
-        self.results.pack(fill="both", expand=True)
+        self.results.column("#0", width=85, stretch=True)
+        self.results.column("value", width=175, stretch=True)
+        results_scrollbar = ttk.Scrollbar(inspector, orient="vertical", command=self.results.yview)
+        self.results.configure(yscrollcommand=results_scrollbar.set)
+        results_scrollbar.pack(side="right", fill="y")
+        self.results.pack(side="left", fill="both", expand=True)
 
         ttk.Label(container, textvariable=self.status, anchor="w", padding=(10, 6), relief="sunken").pack(fill="x")
 
@@ -256,8 +260,18 @@ class MainWindow:
     def _show_details(self, details: dict[str, object]) -> None:
         for item in self.results.get_children():
             self.results.delete(item)
+        self._result_swatches.clear()
         for name, value in details.items():
-            self.results.insert("", "end", text=str(name), values=(str(value),))
+            if isinstance(value, DetailSwatch):
+                image = ""
+                if value.color is not None:
+                    swatch = tk.PhotoImage(master=self.root, width=12, height=12)
+                    swatch.put(value.color, to=(0, 0, 12, 12))
+                    self._result_swatches.append(swatch)
+                    image = str(swatch)
+                self.results.insert("", "end", text=name, image=image, values=(value.text,))
+            else:
+                self.results.insert("", "end", text=str(name), values=(str(value),))
 
     def show_about(self) -> None:
         messagebox.showinfo(

@@ -13,6 +13,12 @@ from forensics_app.core import ImageDocument
 
 
 @dataclass(frozen=True)
+class DetailSwatch:
+    text: str
+    color: str | None
+
+
+@dataclass(frozen=True)
 class ToolResult:
     """A tool may produce an image, textual measurements, or both."""
 
